@@ -48,7 +48,8 @@ class RedisMemoryStore:
         return ConversationBufferMemory(
             memory_key="history",
             chat_memory=message_history,
-            return_messages=True
+            return_messages=False,
+            input_key="input"
         )
 
     def add_interaction(self, session_id: str, user_message: str, ai_response: str) -> None:

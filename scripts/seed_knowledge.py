@@ -71,6 +71,7 @@ def process_documents(directory: str, file_types: List[str] = None) -> List[Dict
                     "id": str(uuid.uuid4()),
                     "content": chunk,
                     "metadata": {
+                        "title": os.path.basename(file_path),
                         "source": os.path.basename(file_path),
                         "type": os.path.splitext(file_path)[1][1:],  # File extension without the dot
                         "chunk": i,

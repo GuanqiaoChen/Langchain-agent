@@ -1,4 +1,4 @@
-from langchain.chains import ConversationChain
+from langchain.chains import LLMChain
 from langchain.prompts import PromptTemplate
 from typing import List, Dict, Tuple, Any
 import logging
@@ -26,112 +26,149 @@ class AIAgent:
         self.serp_service = SerpService()
         self.qdrant_service = QdrantService()
 
-        # Define the prompt template for the LLM
-        self.prompt_template = PromptTemplate.from_template(
-            '''You are a humanized AI assistant capable of natural conversation in both text and voice forms.
-
-            Context from previous conversations:
-            {history}
-
-            Relevant information from knowledge base and search results:
-            {context}
-
-            Human: {input}
-            AI: '''
+        self.chat_prompt = PromptTemplate(
+            input_variables=["history", "input"],
+            template=(
+                "You are a helpful, natural conversational assistant.\n\n"
+                "Conversation history:\n{history}\n\n"
+                "Human: {input}\n"
+                "AI:"
+            )
         )
 
-    async def process_message(self, message: str, session_id: str) -> Tuple[str, List[Dict[str, str]]]:
-        """Process a user message and generate a response
-
-        Args:
-            message: User's message
-            session_id: Session ID for tracking conversation history
-
-        Returns:
-            Tuple containing the response text and list of sources
-        """
-        try:
-            # Retrieve conversation history
-            history = self.memory_store.get_history(session_id)
-
-            # Generate embedding for the message
-            embedding = get_embedding(message)
-
-            # Retrieve relevant context from vector store (RAG)
-            rag_results = self.qdrant_service.search(embedding)
-
-            # Search the web if needed
-            web_results = []
-            if self._needs_web_search(message):
-                logger.info(f"Performing web search for query: {message}")
-                web_results = self.serp_service.search(message)
-
-            # Combine and rank all results
-            all_results = rag_results + web_results
-            ranked_results = rank_results(all_results, embedding)
-            filtered_results = filter_results(ranked_results)
-
-            # Build context string from top results
-            context = "\n\n".join([
-                f"Source: {r.get('title', 'Unknown')}\n{r.get('content', '')}"
-                for r in filtered_results[:5]
-            ])
-
-            # Create the chain
-            chain = ConversationChain(
-                llm=self.llm,
-                prompt=self.prompt_template,
-                memory=history
+        # Strict RAG mode (use_rag=True, use_web=False)
+        self.rag_prompt_strict = PromptTemplate(
+            input_variables=["history", "context", "input"],
+            template=(
+                "You are a helpful assistant.\n\n"
+                "Conversation history:\n{history}\n\n"
+                "Retrieved context:\n{context}\n\n"
+                "Rules:\n"
+                "- Answer using retrieved context.\n\n"
+                "- If no relevant knowledge retrieved, reply: Not Found.\n\n"
+                "Human: {input}\n"
+                "AI:"
             )
+        )
 
-            # Run the chain to generate response
-            response = await chain.arun(input=message, context=context)
+        # RAG+WEB mode (use_web=True): do NOT force NOT_FOUND
+        self.rag_prompt_relaxed = PromptTemplate(
+            input_variables=["history", "context", "input"],
+            template=(
+                "You are a helpful assistant.\n\n"
+                "Conversation history:\n{history}\n\n"
+                "Helpful context (RAG + web snippets):\n{context}\n\n"
+                "Instructions:\n"
+                "- Use the context when it is relevant.\n"
+                "- If context is insufficient, answer normally using your general knowledge.\n\n"
+                "Human: {input}\n"
+                "AI:"
+            )
+        )
 
-            # Extract source information
-            sources = [
-                {
-                    "title": r.get("title", "Unknown"),
-                    "url": r.get("url", ""),
-                    "snippet": r.get("content", "")[:150] + "..." if len(r.get("content", "")) > 150 else r.get("content", "")
-                }
-                for r in filtered_results[:5] if "url" in r
-            ]
+    async def process_message(
+        self,
+        message: str,
+        session_id: str,
+        use_rag: bool = True,
+        use_web: bool = False,
+    ) -> Tuple[str, List[Dict[str, str]]]:
+        history_mem = self.memory_store.get_history(session_id)
+        history_str = history_mem.load_memory_variables({}).get("history", "")
 
-            # Store the interaction in memory
+        # ------------- Chat-only -------------
+        if not use_rag and not use_web:
+            chain = LLMChain(llm=self.llm, prompt=self.chat_prompt, verbose=False)
+            out = await chain.ainvoke({"input": message, "history": history_str})
+            response = out["text"]
             self.memory_store.add_interaction(session_id, message, response)
+            return response, []
 
-            return response, sources
+        # ------------- Retrieval -------------
+        embedding = get_embedding(message)
 
-        except Exception as e:
-            logger.error(f"Error processing message: {str(e)}")
-            raise
+        # Get raw results
+        rag_results = self.qdrant_service.search(embedding) if use_rag else []
 
-    def _needs_web_search(self, message: str) -> bool:
-        """Determine if web search is needed for this message
+        web_results = []
+        if use_web:
+            logger.info(f"Performing web search for query: {message}")
+            web_results = self.serp_service.search(message)
 
-        Args:
-            message: User's message
+        # Sort RAG by its own score (Qdrant score already meaningful)
+        rag_sorted = sorted(rag_results, key=lambda x: x.get("score", 0.0), reverse=True)
 
-        Returns:
-            Boolean indicating if web search should be performed
-        """
-        # Simple heuristic: check for question words, search-related phrases,
-        # or words indicating current events/recent information
-        query_indicators = [
-            "what", "how", "who", "when", "where", "why",
-            "tell me about", "find", "search", "lookup",
-            "latest", "recent", "news", "current", "today",
-            "yesterday", "last week", "this month"
+        # Rank/filter ONLY web
+        if web_results:
+            ranked_web = rank_results(web_results, embedding)
+            filtered_web = filter_results(ranked_web)
+        else:
+            filtered_web = []
+
+        # Final results: keep RAG first, then web
+        filtered_results = rag_sorted[:5] + filtered_web[:5]
+
+        logger.info(
+            f"use_rag={use_rag} use_web={use_web} "
+            f"rag_results={len(rag_results)} web_results={len(web_results)} "
+            f"final_results={len(filtered_results)}"
+        )
+
+        # Build context
+        context_parts = []
+        for r in filtered_results[:5]:
+            title = r.get("title") or r.get("source") or "Unknown"
+            content = r.get("content") or r.get("snippet") or ""
+            score = r.get("score", None)
+            url = r.get("url", None)
+
+            header = f"Title: {title}"
+            if score is not None:
+                try:
+                    header += f" | score={float(score):.4f}"
+                except Exception:
+                    header += f" | score={score}"
+            if url:
+                header += f" | url={url}"
+
+            context_parts.append(header + "\n" + content.strip())
+
+        context = "\n\n---\n\n".join(context_parts).strip()
+
+        logger.info(f"context_len={len(context)} preview={context[:200]!r}")
+
+        # Debug logs
+        logger.info(
+            f"use_rag={use_rag} use_web={use_web} "
+            f"rag_results={len(rag_results)} web_results={len(web_results)} "
+            f"filtered_results={len(filtered_results)}"
+        )
+        logger.info(f"context_preview={context[:300]!r}")
+
+        # Strict mode: if RAG-only AND no context => NOT_FOUND immediately
+        strict_rag_only = (use_rag is True and use_web is False)
+        if strict_rag_only and not context:
+            response = "NOT_FOUND"
+            self.memory_store.add_interaction(session_id, message, response)
+            return response, []
+
+        # Pick prompt based on mode
+        prompt = self.rag_prompt_strict if strict_rag_only else self.rag_prompt_relaxed
+
+        chain = LLMChain(llm=self.llm, prompt=prompt, verbose=False)
+
+        out = await chain.ainvoke({"input": message, "context": context, "history": history_str})
+        response = out["text"]
+
+        # sources (include both rag and web; url optional)
+        sources = [
+            {
+                "title": r.get("title", "Unknown"),
+                "url": (r.get("url") or None),
+                "snippet": (r.get("content") or "")[:150]
+            }
+            for r in filtered_results[:5]
         ]
 
-        message_lower = message.lower()
-
-        return any(indicator in message_lower for indicator in query_indicators)
-
-    def reset(self, session_id: str) -> None:
-        """Reset the agent's state for a session
-
-        Args:
-            session_id: Session ID to reset
-        """
-        self.memory_store.clear_history(session_id)
+        self.memory_store.add_interaction(session_id, message, response)
+        return response, sources

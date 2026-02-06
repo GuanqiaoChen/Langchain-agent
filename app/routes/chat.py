@@ -12,6 +12,8 @@ class ChatRequest(BaseModel):
     """Chat request model"""
     message: str
     session_id: Optional[str] = None
+    use_rag: bool = True
+    use_web: bool = False
 
 class SourceInfo(BaseModel):
     """Source information model"""
@@ -44,7 +46,9 @@ async def chat(request: ChatRequest, llm_service = Depends(get_llm_service)):
         # Process message
         response, sources = await agent.process_message(
             message=request.message,
-            session_id=session_id
+            session_id=session_id,
+            use_rag=request.use_rag,
+            use_web=request.use_web
         )
 
         return ChatResponse(

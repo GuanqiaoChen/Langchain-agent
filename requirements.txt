@@ -6,7 +6,7 @@ python-dotenv==1.0.0
 
 # LangChain
 langchain==0.0.335
-openai==1.2.4
+openai==0.28.1
 
 # Memory storage
 redis==5.0.1
@@ -16,7 +16,7 @@ qdrant-client==1.5.4
 numpy==1.26.1
 
 # Web search
-serpapi==0.1.0
+google-search-results==2.4.2
 requests==2.31.0
 
 # Speech services
@@ -28,3 +28,5 @@ azure-cognitiveservices-speech==1.30.0
 pytest==7.4.3
 pytest-asyncio==0.21.1
 httpx==0.25.1
+
+tiktoken==0.5.2

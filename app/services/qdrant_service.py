@@ -84,29 +84,33 @@ class QdrantService:
         if not embedding:
             raise ValueError("Embedding vector is required")
 
-        if not metadata:
-            metadata = {}
+        metadata = metadata or {}
 
         # Generate a document ID if not provided
         if not document_id:
             document_id = str(uuid.uuid4())
 
         try:
-            # Create point for Qdrant
+            payload = {
+                "content": content or metadata.get("content", ""),
+                "title": metadata.get("title", ""),
+                "url": metadata.get("url", ""),
+                "source": metadata.get("source", "vector_store"),
+                **metadata,
+            }
+
             point = PointStruct(
                 id=document_id,
                 vector=embedding,
-                payload=metadata
+                payload=payload
             )
 
-            # Upsert the point
             self.client.upsert(
                 collection_name=self.collection_name,
                 points=[point]
             )
 
             logger.debug(f"Document {document_id} added to Qdrant")
-
             return document_id
         except Exception as e:
             logger.error(f"Failed to add document to Qdrant: {str(e)}")
@@ -130,19 +134,28 @@ class QdrantService:
             document_ids = []
 
             for doc in documents:
-                # Check for required fields
-                if 'embedding' not in doc:
+                if "embedding" not in doc:
                     raise ValueError(f"Document missing 'embedding' field: {doc}")
 
-                # Generate an ID if not provided
-                doc_id = doc.get('id', str(uuid.uuid4()))
+                doc_id = doc.get("id", str(uuid.uuid4()))
                 document_ids.append(doc_id)
 
-                # Create point
+                meta = doc.get("metadata", {}) or {}
+
+                # Flat payload keys that search() expects
+                payload = {
+                    "content": doc.get("content", meta.get("content", "")),
+                    "title": meta.get("title", ""),
+                    "url": meta.get("url", ""),
+                    "source": meta.get("source", "vector_store"),
+                    # keep extra metadata fields too
+                    **meta,
+                }
+
                 points.append(PointStruct(
                     id=doc_id,
-                    vector=doc['embedding'],
-                    payload=doc.get('metadata', {})
+                    vector=doc["embedding"],
+                    payload=payload
                 ))
 
             # Upload in batches (Qdrant recommends max 100 points per batch)

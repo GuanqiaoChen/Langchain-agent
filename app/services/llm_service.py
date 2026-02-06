@@ -23,7 +23,7 @@ class LLMService:
         if not self.api_key:
             logger.warning("No API key provided for LLM service")
 
-    def get_llm(self, temperature: float = 0.7, streaming: bool = False) -> ChatOpenAI:
+    def get_llm(self, streaming: bool = False) -> ChatOpenAI:
         """Get a configured language model instance
 
         Args:
@@ -38,12 +38,12 @@ class LLMService:
         return ChatOpenAI(
             model_name=self.model_name,
             openai_api_key=self.api_key,
-            temperature=temperature,
             streaming=streaming,
+            temperature=1,
             verbose=True
         )
 
-    def get_completion_llm(self, temperature: float = 0.7) -> OpenAI:
+    def get_completion_llm(self) -> OpenAI:
         """Get a configured completion-oriented language model
 
         This is useful for simpler completion tasks rather than chat.
@@ -59,13 +59,12 @@ class LLMService:
         return OpenAI(
             model_name=self.model_name,
             openai_api_key=self.api_key,
-            temperature=temperature,
+            temperature=1,
             verbose=True
         )
 
     async def generate_response(self,
                           messages: list,
-                          temperature: float = 0.7,
                           max_tokens: int = 1000) -> Dict[str, Any]:
         """Generate a response using the OpenAI API directly
 
@@ -87,7 +86,6 @@ class LLMService:
             response = await openai.ChatCompletion.acreate(
                 model=self.model_name,
                 messages=messages,
-                temperature=temperature,
                 max_tokens=max_tokens
             )
 

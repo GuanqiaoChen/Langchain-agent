@@ -1,0 +1,10 @@
+DEMO KNOWLEDGE BASE (RAG)
+
+Facts that must be answered from RAG:
+1) Redis stores chat history keyed by session_id.
+2) Qdrant runs HTTP on port 6333 and gRPC on port 6334.
+3) The Qdrant collection name is: knowledge_base
+4) The embedding dimension is: 1536
+
+Unique phrase for verification:
+RAG_SIGNATURE: purple-tiger-2048
